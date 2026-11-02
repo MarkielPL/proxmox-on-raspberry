@@ -1,255 +1,129 @@
 #!/usr/bin/env python3
+"""Główny program Raspberry Pi Kiosk Dashboard.
 
+Odpowiada za uruchomienie dashboardu, cykl odświeżania,
+pobieranie DashboardState, aktualizację układu Rich i zakończenie programu.
+Collectory, cache i modele pozostają niezależne od UI.
 """
-Główny program Raspberry Pi Kiosk Dashboard.
-
-Odpowiada wyłącznie za:
-
-- uruchomienie aplikacji,
-- cykl odświeżania,
-- pobieranie danych z CollectorManager,
-- renderowanie interfejsu,
-- bezpieczne zakończenie programu.
-
-Logika zbierania danych znajduje się w:
-
-    collectors/
-
-Zarządzanie danymi:
-
-    services/collector_manager.py
-
-Buforowanie i kontrola interwałów:
-
-    services/cache.py
-
-Modele danych:
-
-    models.py
-
-Interfejs:
-
-    panels.py
-"""
-
 
 from __future__ import annotations
 
 import sys
 import time
+import traceback
 
-from rich.console import Console
+from rich.console import Console, Group
 from rich.live import Live
+from rich.text import Text
 
 import config
-
 from services.collector_manager import collector_manager
 
 
-# ==========================================================
-# KONSOLE
-# ==========================================================
-
-console = Console()
-
-
-# ==========================================================
-# INFORMACJA STARTOWA
-# ==========================================================
-
-
-def print_startup() -> None:
-    """
-    Wyświetla krótką informację podczas uruchamiania.
-    """
-
-    console.print()
-
-    console.print(
-        f"[bold cyan]"
-        f"{config.APP_NAME}"
-        f"[/]"
-    )
-
-    console.print(
-        f"[dim]"
-        f"Version {config.APP_VERSION}"
-        f"[/]"
-    )
-
-    console.print(
-        f"[dim]"
-        f"Starting dashboard..."
-        f"[/]"
-    )
-
-    console.print()
-
-
-# ==========================================================
-# PANEL GŁÓWNY
-# ==========================================================
+# Wyjście dashboardu trafia na konsolę TTY; błędy kierujemy osobno do journald.
+console = Console(highlight=False)
+error_console = Console(stderr=True, highlight=False)
 
 
 def create_dashboard(state):
-    """
-    Tworzy kompletny interfejs dashboardu.
-
-    Cała logika layoutu znajduje się
-    w panels.py.
-
-    dashboard.py nie zna szczegółów
-    poszczególnych paneli.
-    """
-
+    """Tworzy początkowy Layout; jego struktura nie zmienia się w pętli."""
     from panels import create_dashboard_layout
 
-    return create_dashboard_layout(
-        state
+    return create_dashboard_layout(state)
+
+
+def update_dashboard(layout, state) -> None:
+    """Aktualizuje zawartość istniejących paneli bez budowania nowego Layout."""
+    from panels import (
+        create_cpu_panel,
+        create_fan_panel,
+        create_footer,
+        create_header,
+        create_memory_panel,
+        create_network_panel,
+        create_pihole_panel,
+        create_proxmox_panel,
+        create_storage_panel,
+        create_temperature_panel,
+    )
+
+    layout["header"].update(create_header(state))
+    layout["cpu"].update(create_cpu_panel(state.cpu))
+    layout["memory"].update(create_memory_panel(state.memory))
+    layout["temperature"].update(create_temperature_panel(state.temperatures))
+    layout["footer"].update(create_footer(state))
+
+    if config.SHOW_NETWORK_PANEL:
+        layout["network"].update(create_network_panel(state.network))
+    else:
+        layout["network"].update(Text(""))
+
+    if config.SHOW_STORAGE_PANEL:
+        layout["storage"].update(create_storage_panel(state.disks))
+    else:
+        layout["storage"].update(Text(""))
+
+    if config.SHOW_COOLING_PANEL:
+        layout["cooling"].update(create_fan_panel(state.fan))
+    else:
+        layout["cooling"].update(Text(""))
+
+    service_panels = []
+    if config.SHOW_PIHOLE_PANEL:
+        service_panels.append(create_pihole_panel(state.pihole))
+    if config.SHOW_PROXMOX_PANEL:
+        service_panels.append(create_proxmox_panel(state.proxmox))
+
+    layout["services"].update(
+        Group(*service_panels) if service_panels else Text("")
     )
 
 
-# ==========================================================
-# GŁÓWNA PĘTLA
-# ==========================================================
-
-
 def run() -> None:
-    """
-    Uruchamia główną pętlę dashboardu.
-    """
-
-    print_startup()
-
-    # ------------------------------------------------------
-    # Pierwsze pobranie danych
-    # ------------------------------------------------------
-
+    """Uruchamia dashboard z jednym, ręcznie sterowanym odświeżaniem."""
     state = collector_manager.force_update()
-
-    # ------------------------------------------------------
-    # LIVE
-    # ------------------------------------------------------
+    dashboard = create_dashboard(state)
 
     with Live(
-        create_dashboard(state),
+        dashboard,
         console=console,
         screen=True,
-
-        # --------------------------------------------------
-        # WAŻNE:
-        #
-        # Rich NIE odświeża się automatycznie.
-        #
-        # Odświeżeniem zarządza wyłącznie nasza pętla
-        # poprzez:
-        #
-        # live.update(..., refresh=True)
-        #
-        # Dzięki temu nie mamy jednocześnie:
-        #
-        # - automatycznego renderowania Rich,
-        # - ręcznego renderowania dashboardu.
-        # --------------------------------------------------
-
         auto_refresh=False,
-
-        # Parametr pozostaje wymagany przez Rich,
-        # ale przy auto_refresh=False nie uruchamia
-        # automatycznego wątku odświeżającego.
-
         refresh_per_second=1,
-
         transient=False,
+        vertical_overflow="crop",
     ) as live:
+        live.refresh()
 
         try:
-
             while True:
-
                 cycle_started = time.monotonic()
-
-                # ------------------------------------------
-                # AKTUALIZACJA DANYCH
-                # ------------------------------------------
-
                 state = collector_manager.update()
+                update_dashboard(dashboard, state)
+                live.refresh()
 
-                # ------------------------------------------
-                # RENDEROWANIE
-                # ------------------------------------------
-
-                live.update(
-                    create_dashboard(
-                        state
-                    ),
-                    refresh=True,
-                )
-
-                # ------------------------------------------
-                # STABILNY INTERWAŁ
-                # ------------------------------------------
-
-                elapsed = (
-                    time.monotonic()
-                    - cycle_started
-                )
-
-                sleep_time = max(
-                    0.05,
-                    config.LIVE_REFRESH
-                    - elapsed,
-                )
-
-                time.sleep(
-                    sleep_time
-                )
-
+                elapsed = time.monotonic() - cycle_started
+                sleep_time = max(0.05, config.LIVE_REFRESH - elapsed)
+                time.sleep(sleep_time)
         except KeyboardInterrupt:
-
+            # Ctrl+C jest normalnym sposobem zakończenia programu.
             pass
 
 
-# ==========================================================
-# MAIN
-# ==========================================================
-
-
 def main() -> int:
-    """
-    Punkt wejścia programu.
-    """
-
     try:
-
         run()
-
     except KeyboardInterrupt:
-
         return 0
-
-    except Exception as error:
-
-        console.print(
-            "\n"
-            "[bold red]"
-            "Dashboard error:"
-            "[/] "
-            f"{error}"
-        )
-
+    except Exception:
+        # StandardError=journal w kiosk.service; pełny traceback pozwala
+        # ustalić dokładne miejsce awarii zamiast ukrywać wyjątek na TTY.
+        error_console.print("[bold red]Dashboard crashed; traceback follows:[/]")
+        traceback.print_exc(file=sys.stderr)
         return 1
 
     return 0
 
 
-# ==========================================================
-# ENTRY POINT
-# ==========================================================
-
-
 if __name__ == "__main__":
-
-    sys.exit(
-        main()
-    )
+    sys.exit(main())
