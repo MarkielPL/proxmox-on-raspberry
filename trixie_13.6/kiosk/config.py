@@ -14,7 +14,7 @@ from pathlib import Path
 # ==========================================================
 
 APP_NAME = "Raspberry Pi Kiosk"
-APP_VERSION = "2.2"
+APP_VERSION = "0.2.3"
 AUTHOR = "tom marki + ChatGPT"
 
 

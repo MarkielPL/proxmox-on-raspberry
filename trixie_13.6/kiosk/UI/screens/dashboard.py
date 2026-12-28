@@ -6,6 +6,8 @@ from textual.app import ComposeResult
 from textual.containers import Grid, Vertical
 from textual.widgets import Static
 
+import config
+
 from models import DashboardState
 from services.alerts import alert_manager
 
@@ -420,11 +422,18 @@ class DashboardScreen(Vertical):
         self._update_pihole(state)
         self._update_alerts(state)
 
+        from datetime import datetime
+
+        last_update = (
+            datetime.now().strftime(config.TIME_FORMAT)
+            if state.last_update > 0
+            else "—"
+        )
         self.query_one("#diagnostics", Static).update(
             f"Status: ONLINE | "
             f"Błędy: {state.error_count} | "
             f"Ostatnia aktualizacja: "
-            f"{state.last_update:.2f}"
+            f"{last_update}"
         )
 
     # ------------------------------------------------------
