@@ -1,0 +1,2 @@
+psutil
+textual>=0.50

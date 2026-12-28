@@ -1,0 +1,13 @@
+proponowane modele:
+Reolink RLC-810A ~400pln
+Dahua IPC-HFW2431S-S-S2 ~400pln
+
+poczytać o:
+ogniskowych
+sprawdzić True WDR - nie cyfrowy DWDR
+kamery wymagają aktywnego standardu IEEE 802.3af lub 802.3at (48V)
+
+biblioteki:
+Detekcja obiektów (auta, ludzie, tablice) - ultralytics (modele YOLOv8 / YOLO11) 
+Odczyt tekstu z tablicy (OCR) - EasyOCR lub PaddleOCR świetnie radzą sobie z polskimi tablicami rejestracyjnymi po wycięciu samego prostokąta tablicy przez YOLO
+Rozpoznawanie twarzy: InsightFace lub face_recognition – gotowe narzędzia do porównywania twarzy z bazy danych domowników

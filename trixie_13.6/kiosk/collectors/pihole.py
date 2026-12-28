@@ -24,6 +24,8 @@ import json
 import subprocess
 import urllib.error
 import urllib.request
+from shutil
+from pathlib import Path
 
 import config
 
@@ -40,16 +42,39 @@ class PiHoleCollector:
     # ======================================================
 
     @staticmethod
+    def _pct_binary() -> str | None:
+        """Zwraca ścieżkę do narzędzia Proxmox pct."""
+        binary = shutil.which("pct")
+
+        if binary:
+            return binary
+
+        for candidate in (
+            Path("/usr/sbin/pct"),
+            Path("/sbin/pct"),
+        ):
+            if candidate.is_file():
+                return str(candidate)
+
+        return None
+
+    @classmethod
     def _pct_exec(
+        cls,
         command: list[str],
         timeout: float = 3.0,
     ) -> str:
+        """Wykonuje polecenie wewnątrz kontenera LXC."""
+
+        pct = cls._pct_binary()
+
+        if pct is None:
+            return ""
 
         try:
-
             result = subprocess.run(
                 [
-                    "pct",
+                    pct,
                     "exec",
                     str(config.PIHOLE_CTID),
                     "--",
@@ -58,6 +83,7 @@ class PiHoleCollector:
                 capture_output=True,
                 text=True,
                 timeout=timeout,
+                check=False,
             )
 
             if result.returncode != 0:
@@ -69,14 +95,15 @@ class PiHoleCollector:
             OSError,
             subprocess.SubprocessError,
         ):
-
             return ""
 
-    # ======================================================
-    # CONTAINER STATUS
-    # ======================================================
-
     def _container_running(self) -> bool:
+        """Sprawdza, czy kontener Pi-hole jest uruchomiony."""
+
+        pct = self._pct_binary()
+
+        if pct is None:
+            return False
 
         output = self._pct_exec(
             [
@@ -85,28 +112,32 @@ class PiHoleCollector:
             ]
         )
 
-        if output in (
-            "running",
-            "degraded",
-        ):
+        if output in ("running", "degraded"):
             return True
 
-        status = subprocess.run(
-            [
-                "pct",
-                "status",
-                str(config.PIHOLE_CTID),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
+        try:
+            status = subprocess.run(
+                [
+                    pct,
+                    "status",
+                    str(config.PIHOLE_CTID),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
 
-        return (
-            status.returncode == 0
-            and "running"
-            in status.stdout.lower()
-        )
+            return (
+                status.returncode == 0
+                and "running" in status.stdout.lower()
+            )
+
+        except (
+            OSError,
+            subprocess.SubprocessError,
+        ):
+            return False
 
     # ======================================================
     # DNS STATUS

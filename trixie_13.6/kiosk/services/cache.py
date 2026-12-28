@@ -1,364 +1,125 @@
-"""
-services/cache.py
-
-Centralny cache danych dashboardu.
-
-Odpowiada za:
-
-- przechowywanie ostatniej poprawnej wartości,
-- kontrolowanie interwałów aktualizacji,
-- przechowywanie czasu ostatniej próby,
-- przechowywanie czasu ostatniego sukcesu,
-- przechowywanie błędów,
-- zachowanie ostatnich poprawnych danych po błędzie.
-
-WAŻNA ZASADA:
-
-Częstotliwość odświeżania UI nie jest częstotliwością
-pobierania danych.
-
-UI może odświeżać się często, natomiast każdy collector
-posiada własny interwał.
-"""
-
+"""Thread-safe cache collectorów z niezależnymi interwałami aktualizacji."""
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 
 
-# ==========================================================
-# CACHE ENTRY
-# ==========================================================
-
-
 @dataclass
 class CacheEntry:
-    """
-    Pojedynczy wpis cache.
-
-    value:
-        Ostatnia poprawna wartość.
-
-    last_attempt:
-        Czas ostatniej próby wykonania collectora.
-
-    last_success:
-        Czas ostatniego poprawnego wykonania.
-
-    last_error:
-        Ostatni komunikat błędu.
-
-    error_at:
-        Czas wystąpienia ostatniego błędu.
-    """
-
     value: Any = None
-
     last_attempt: float | None = None
     last_success: float | None = None
-
     last_error: str | None = None
     error_at: float | None = None
 
 
-# ==========================================================
-# DATA CACHE
-# ==========================================================
-
-
 class DataCache:
-    """
-    Centralny cache danych collectorów.
-    """
+    """Przechowuje ostatni poprawny wynik i metadane prób odczytu."""
 
     def __init__(self) -> None:
         self._entries: dict[str, CacheEntry] = {}
+        self._lock = threading.RLock()
 
-    # ======================================================
-    # INTERNAL
-    # ======================================================
+    def _entry(self, name: str) -> CacheEntry:
+        return self._entries.setdefault(name, CacheEntry())
 
-    def _get_entry(
-        self,
-        name: str,
-    ) -> CacheEntry:
-        """
-        Pobiera istniejący wpis lub tworzy nowy.
-        """
-
-        if name not in self._entries:
-            self._entries[name] = CacheEntry()
-
-        return self._entries[name]
-
-    # ======================================================
-    # SHOULD UPDATE
-    # ======================================================
-
-    def needs_update(
-        self,
-        name: str,
-        interval: float,
-    ) -> bool:
-        """
-        Sprawdza, czy collector powinien zostać wykonany.
-
-        Decyzja opiera się na czasie ostatniej próby,
-        a nie wyłącznie na czasie ostatniego sukcesu.
-
-        Dzięki temu chwilowy błąd API nie powoduje
-        wielokrotnych prób w każdym cyklu UI.
-        """
-
+    def needs_update(self, name: str, interval: float) -> bool:
         if interval < 0:
-            raise ValueError(
-                "Cache interval cannot be negative."
+            raise ValueError("Cache interval cannot be negative.")
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is None or entry.last_attempt is None:
+                return True
+            return time.monotonic() - entry.last_attempt >= interval
+
+    def mark_attempt(self, name: str, timestamp: float | None = None) -> None:
+        with self._lock:
+            self._entry(name).last_attempt = (
+                time.monotonic() if timestamp is None else timestamp
             )
 
-        entry = self._get_entry(name)
+    def set(self, name: str, value: Any, timestamp: float | None = None) -> None:
+        now = time.monotonic() if timestamp is None else timestamp
+        with self._lock:
+            entry = self._entry(name)
+            entry.value = value
+            entry.last_attempt = now
+            entry.last_success = now
+            entry.last_error = None
+            entry.error_at = None
 
-        if entry.last_attempt is None:
-            return True
+    def get(self, name: str, default: Any = None) -> Any:
+        with self._lock:
+            entry = self._entries.get(name)
+            return default if entry is None or entry.value is None else entry.value
 
-        elapsed = (
-            time.monotonic()
-            - entry.last_attempt
-        )
-
-        return elapsed >= interval
-
-    # ======================================================
-    # MARK ATTEMPT
-    # ======================================================
-
-    def mark_attempt(
-        self,
-        name: str,
-        timestamp: float | None = None,
-    ) -> None:
-        """
-        Rejestruje rozpoczęcie próby aktualizacji.
-        """
-
-        entry = self._get_entry(name)
-
-        entry.last_attempt = (
-            timestamp
-            if timestamp is not None
-            else time.monotonic()
-        )
-
-    # ======================================================
-    # SET VALUE
-    # ======================================================
-
-    def set(
-        self,
-        name: str,
-        value: Any,
-        timestamp: float | None = None,
-    ) -> None:
-        """
-        Zapisuje poprawną wartość.
-
-        Ostatnia poprawna wartość zastępuje poprzednią.
-        """
-
-        now = (
-            timestamp
-            if timestamp is not None
-            else time.monotonic()
-        )
-
-        entry = self._get_entry(name)
-
-        entry.value = value
-        entry.last_success = now
-        entry.last_attempt = now
-
-        # Poprawna aktualizacja kasuje poprzedni błąd.
-        entry.last_error = None
-        entry.error_at = None
-
-    # ======================================================
-    # GET VALUE
-    # ======================================================
-
-    def get(
-        self,
-        name: str,
-        default: Any = None,
-    ) -> Any:
-        """
-        Zwraca ostatnią poprawną wartość.
-        """
-
-        entry = self._entries.get(name)
-
-        if entry is None:
-            return default
-
-        if entry.value is None:
-            return default
-
-        return entry.value
-
-    # ======================================================
-    # HAS VALUE
-    # ======================================================
-
-    def has(
-        self,
-        name: str,
-    ) -> bool:
-        """
-        Sprawdza, czy cache posiada poprawną wartość.
-        """
-
-        entry = self._entries.get(name)
-
-        return (
-            entry is not None
-            and entry.value is not None
-        )
-
-    # ======================================================
-    # ERROR
-    # ======================================================
+    def has(self, name: str) -> bool:
+        with self._lock:
+            entry = self._entries.get(name)
+            return entry is not None and entry.value is not None
 
     def set_error(
-        self,
-        name: str,
-        error: str,
-        timestamp: float | None = None,
+        self, name: str, error: str, timestamp: float | None = None
     ) -> None:
-        """
-        Zapisuje błąd collectora.
+        now = time.monotonic() if timestamp is None else timestamp
+        with self._lock:
+            entry = self._entry(name)
+            entry.last_attempt = now
+            entry.last_error = error
+            entry.error_at = now
+            # Celowo nie nadpisujemy entry.value ani last_success.
 
-        Ostatnia poprawna wartość pozostaje bez zmian.
-        """
+    def get_entry(self, name: str) -> CacheEntry | None:
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is None:
+                return None
+            return CacheEntry(
+                value=entry.value,
+                last_attempt=entry.last_attempt,
+                last_success=entry.last_success,
+                last_error=entry.last_error,
+                error_at=entry.error_at,
+            )
 
-        now = (
-            timestamp
-            if timestamp is not None
-            else time.monotonic()
-        )
+    def last_success(self, name: str) -> float | None:
+        with self._lock:
+            entry = self._entries.get(name)
+            return None if entry is None else entry.last_success
 
-        entry = self._get_entry(name)
+    def last_error(self, name: str) -> str | None:
+        with self._lock:
+            entry = self._entries.get(name)
+            return None if entry is None else entry.last_error
 
-        entry.last_attempt = now
-        entry.last_error = error
-        entry.error_at = now
+    def age(self, name: str) -> float | None:
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is None or entry.last_success is None:
+                return None
+            return max(0.0, time.monotonic() - entry.last_success)
 
-    # ======================================================
-    # ENTRY
-    # ======================================================
+    def invalidate(self, name: str | None = None) -> None:
+        """Wymusza kolejny odczyt, zachowując ostatnie poprawne wartości."""
+        with self._lock:
+            entries = (
+                self._entries.values()
+                if name is None
+                else (self._entries[name],) if name in self._entries else ()
+            )
+            for entry in entries:
+                entry.last_attempt = None
 
-    def get_entry(
-        self,
-        name: str,
-    ) -> CacheEntry | None:
-        """
-        Zwraca pełny wpis cache.
+    def clear(self, name: str | None = None) -> None:
+        """Usuwa wpisy cache. Do wymuszania odczytu używaj invalidate()."""
+        with self._lock:
+            if name is None:
+                self._entries.clear()
+            else:
+                self._entries.pop(name, None)
 
-        Przydatne później dla UI i diagnostyki.
-        """
-
-        return self._entries.get(name)
-
-    # ======================================================
-    # LAST SUCCESS
-    # ======================================================
-
-    def last_success(
-        self,
-        name: str,
-    ) -> float | None:
-        """
-        Zwraca timestamp ostatniego sukcesu.
-        """
-
-        entry = self._entries.get(name)
-
-        if entry is None:
-            return None
-
-        return entry.last_success
-
-    # ======================================================
-    # LAST ERROR
-    # ======================================================
-
-    def last_error(
-        self,
-        name: str,
-    ) -> str | None:
-        """
-        Zwraca ostatni błąd.
-        """
-
-        entry = self._entries.get(name)
-
-        if entry is None:
-            return None
-
-        return entry.last_error
-
-    # ======================================================
-    # AGE
-    # ======================================================
-
-    def age(
-        self,
-        name: str,
-    ) -> float | None:
-        """
-        Zwraca wiek ostatniej poprawnej wartości
-        w sekundach.
-        """
-
-        success = self.last_success(name)
-
-        if success is None:
-            return None
-
-        return max(
-            0.0,
-            time.monotonic() - success,
-        )
-
-    # ======================================================
-    # CLEAR
-    # ======================================================
-
-    def clear(
-        self,
-        name: str | None = None,
-    ) -> None:
-        """
-        Czyści cache.
-
-        name=None:
-            czyści cały cache.
-
-        name="cpu":
-            czyści tylko CPU.
-        """
-
-        if name is None:
-            self._entries.clear()
-            return
-
-        self._entries.pop(
-            name,
-            None,
-        )
-
-
-# ==========================================================
-# GLOBAL CACHE
-# ==========================================================
 
 cache = DataCache()

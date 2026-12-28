@@ -1,445 +1,81 @@
-"""
-System ostrzeżeń Raspberry Pi Kiosk Dashboard.
-
-Moduł analizuje DashboardState i tworzy listę aktywnych
-ostrzeżeń.
-
-Nie renderuje UI.
-Nie wyświetla komunikatów.
-Nie steruje sprzętem.
-"""
-
+"""Reguły alarmowe; moduł nie zależy od biblioteki UI."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import config
-
 from models import DashboardState
 
 
-# ==========================================================
-# MODEL ALERTU
-# ==========================================================
-
-
-@dataclass
+@dataclass(frozen=True)
 class Alert:
-    """
-    Pojedyncze ostrzeżenie.
-    """
-
     source: str
-
     message: str
-
     severity: str
-
     value: float | None = None
 
 
-# ==========================================================
-# ALERT MANAGER
-# ==========================================================
-
-
 class AlertManager:
-    """
-    Analizuje stan dashboardu pod kątem alarmów.
-    """
-
     def __init__(self) -> None:
-
         self.alerts: list[Alert] = []
 
-    # ======================================================
-    # CPU
-    # ======================================================
+    def check(self, state: DashboardState) -> list[Alert]:
+        alerts: list[Alert] = []
 
-    def _check_cpu(
-        self,
-        state: DashboardState,
-    ) -> None:
+        def threshold(source: str, label: str, value: float,
+                      warning: float, critical: float) -> None:
+            if value >= critical:
+                alerts.append(Alert(source, f"{label}: {value:.1f}", "critical", value))
+            elif value >= warning:
+                alerts.append(Alert(source, f"{label}: {value:.1f}", "warning", value))
 
-        cpu = state.cpu.usage
+        threshold("CPU", "CPU", state.cpu.usage, config.CPU_WARNING, config.CPU_CRITICAL)
+        threshold("RAM", "RAM", state.memory.percent, config.RAM_WARNING, config.RAM_CRITICAL)
 
-        if cpu >= config.CPU_CRITICAL:
-
-            self.alerts.append(
-                Alert(
-                    source="CPU",
-                    message=(
-                        f"CPU usage "
-                        f"{cpu:.1f}%"
-                    ),
-                    severity="critical",
-                    value=cpu,
-                )
-            )
-
-        elif cpu >= config.CPU_WARNING:
-
-            self.alerts.append(
-                Alert(
-                    source="CPU",
-                    message=(
-                        f"CPU usage "
-                        f"{cpu:.1f}%"
-                    ),
-                    severity="warning",
-                    value=cpu,
-                )
-            )
-
-    # ======================================================
-    # RAM
-    # ======================================================
-
-    def _check_memory(
-        self,
-        state: DashboardState,
-    ) -> None:
-
-        ram = state.memory.percent
-
-        if ram >= config.RAM_CRITICAL:
-
-            self.alerts.append(
-                Alert(
-                    source="RAM",
-                    message=(
-                        f"RAM usage "
-                        f"{ram:.1f}%"
-                    ),
-                    severity="critical",
-                    value=ram,
-                )
-            )
-
-        elif ram >= config.RAM_WARNING:
-
-            self.alerts.append(
-                Alert(
-                    source="RAM",
-                    message=(
-                        f"RAM usage "
-                        f"{ram:.1f}%"
-                    ),
-                    severity="warning",
-                    value=ram,
-                )
-            )
-
-    # ======================================================
-    # TEMPERATURY
-    # ======================================================
-
-    def _check_temperatures(
-        self,
-        state: DashboardState,
-    ) -> None:
-
-        for sensor in (
-            state.temperatures.sensors
-        ):
-
-            warning = (
-                config.CPU_TEMP_WARNING
-            )
-
-            critical = (
-                config.CPU_TEMP_CRITICAL
-            )
-
+        for sensor in state.temperatures.sensors:
+            warning, critical = config.CPU_TEMP_WARNING, config.CPU_TEMP_CRITICAL
             if sensor.name == "NVMe":
-
-                warning = (
-                    config.NVME_TEMP_WARNING
-                )
-
-                critical = (
-                    config.NVME_TEMP_CRITICAL
-                )
-
+                warning, critical = config.NVME_TEMP_WARNING, config.NVME_TEMP_CRITICAL
             elif sensor.name == "RP1":
-
-                warning = (
-                    config.RP1_TEMP_WARNING
-                )
-
-                critical = (
-                    config.RP1_TEMP_CRITICAL
-                )
-
-            temperature = (
-                sensor.temperature
-            )
-
-            if temperature >= critical:
-
-                self.alerts.append(
-                    Alert(
-                        source=sensor.name,
-                        message=(
-                            f"{sensor.name} "
-                            f"{temperature:.1f} °C"
-                        ),
-                        severity="critical",
-                        value=temperature,
-                    )
-                )
-
-            elif temperature >= warning:
-
-                self.alerts.append(
-                    Alert(
-                        source=sensor.name,
-                        message=(
-                            f"{sensor.name} "
-                            f"{temperature:.1f} °C"
-                        ),
-                        severity="warning",
-                        value=temperature,
-                    )
-                )
-
-    # ======================================================
-    # DYSKI
-    # ======================================================
-
-    def _check_disks(
-        self,
-        state: DashboardState,
-    ) -> None:
+                warning, critical = config.RP1_TEMP_WARNING, config.RP1_TEMP_CRITICAL
+            threshold(sensor.name, f"{sensor.name} °C", sensor.temperature, warning, critical)
 
         for disk in state.disks:
-
-            if (
-                disk.percent
-                >= config.DISK_CRITICAL
-            ):
-
-                self.alerts.append(
-                    Alert(
-                        source="DISK",
-                        message=(
-                            f"{disk.mountpoint} "
-                            f"{disk.percent:.1f}%"
-                        ),
-                        severity="critical",
-                        value=disk.percent,
-                    )
-                )
-
-            elif (
-                disk.percent
-                >= config.DISK_WARNING
-            ):
-
-                self.alerts.append(
-                    Alert(
-                        source="DISK",
-                        message=(
-                            f"{disk.mountpoint} "
-                            f"{disk.percent:.1f}%"
-                        ),
-                        severity="warning",
-                        value=disk.percent,
-                    )
-                )
-
-    # ======================================================
-    # FAN
-    # ======================================================
-
-    def _check_fan(
-        self,
-        state: DashboardState,
-    ) -> None:
+            threshold("DISK", disk.mountpoint, disk.percent,
+                      config.DISK_WARNING, config.DISK_CRITICAL)
 
         fan = state.fan
+        if fan.available:
+            if fan.status == "stopped" and fan.pwm > 0:
+                alerts.append(Alert("FAN", "PWM jest aktywne, ale wentylator nie obraca się", "critical", fan.rpm))
+            elif fan.status == "low" and fan.pwm > 0:
+                alerts.append(Alert("FAN", f"Niska prędkość: {fan.rpm} RPM", "warning", fan.rpm))
 
-        if not fan.available:
-            return
+        if config.SHOW_PROXMOX_PANEL and not state.proxmox.available:
+            alerts.append(Alert("PROXMOX", "Proxmox niedostępny", "critical"))
+        if config.SHOW_PIHOLE_PANEL:
+            pihole = state.pihole
+            if not pihole.available:
+                alerts.append(Alert("PIHOLE", "Pi-hole niedostępny", "warning"))
+            elif pihole.dns_status.lower() not in {"enabled", "active", "running", "ok"}:
+                alerts.append(Alert("PIHOLE", f"DNS: {pihole.dns_status}", "warning"))
 
-        if fan.status == "warning":
+        if config.SHOW_PROXMOX_PANEL and state.proxmox.available:
+            container = state.proxmox.pihole
+            if container is not None and container.status != "running":
+                alerts.append(Alert("PIHOLE", f"Kontener CT {container.vmid} nie działa", "critical"))
 
-            self.alerts.append(
-                Alert(
-                    source="FAN",
-                    message=(
-                        "PWM active but "
-                        "fan is not rotating"
-                    ),
-                    severity="critical",
-                    value=fan.rpm,
-                )
-            )
+        self.alerts = alerts
+        return list(self.alerts)
 
-        elif (
-            fan.rpm < config.FAN_MIN_RPM
-            and fan.pwm > 0
-        ):
+    def has_critical(self) -> bool:
+        return any(item.severity == 'critical' for item in self.alerts)
 
-            self.alerts.append(
-                Alert(
-                    source="FAN",
-                    message=(
-                        f"Low RPM: "
-                        f"{fan.rpm}"
-                    ),
-                    severity="warning",
-                    value=fan.rpm,
-                )
-            )
+    def has_warning(self) -> bool:
+        return any(item.severity == 'warning' for item in self.alerts)
 
-    # ======================================================
-    # PROXMOX
-    # ======================================================
-
-    def _check_proxmox(
-        self,
-        state: DashboardState,
-    ) -> None:
-
-        proxmox = state.proxmox
-
-        if not proxmox.available:
-
-            self.alerts.append(
-                Alert(
-                    source="PROXMOX",
-                    message="Proxmox unavailable",
-                    severity="critical",
-                )
-            )
-
-            return
-
-        if proxmox.pihole is not None:
-
-            if (
-                proxmox.pihole.status
-                != "running"
-            ):
-
-                self.alerts.append(
-                    Alert(
-                        source="PIHOLE",
-                        message=(
-                            f"CT "
-                            f"{proxmox.pihole.vmid} "
-                            f"is not running"
-                        ),
-                        severity="critical",
-                    )
-                )
-
-    # ======================================================
-    # PI-HOLE
-    # ======================================================
-
-    def _check_pihole(
-        self,
-        state: DashboardState,
-    ) -> None:
-
-        pihole = state.pihole
-
-        if not pihole.available:
-
-            self.alerts.append(
-                Alert(
-                    source="PIHOLE",
-                    message="Pi-hole unavailable",
-                    severity="warning",
-                )
-            )
-
-            return
-
-        if pihole.dns_status.lower() not in {
-            "enabled",
-            "active",
-            "running",
-            "ok",
-        }:
-
-            self.alerts.append(
-                Alert(
-                    source="PIHOLE",
-                    message=(
-                        f"DNS status: "
-                        f"{pihole.dns_status}"
-                    ),
-                    severity="warning",
-                )
-            )
-
-    # ======================================================
-    # PUBLIC API
-    # ======================================================
-
-    def check(
-        self,
-        state: DashboardState,
-    ) -> list[Alert]:
-        """
-        Wykonuje kompletną analizę stanu.
-        """
-
-        self.alerts = []
-
-        self._check_cpu(state)
-
-        self._check_memory(state)
-
-        self._check_temperatures(state)
-
-        self._check_disks(state)
-
-        self._check_fan(state)
-
-        self._check_proxmox(state)
-
-        self._check_pihole(state)
-
-        return list(
-            self.alerts
-        )
-
-    # ======================================================
-    # STATUS
-    # ======================================================
-
-    def has_critical(
-        self,
-    ) -> bool:
-
-        return any(
-            alert.severity == "critical"
-            for alert in self.alerts
-        )
-
-    def has_warning(
-        self,
-    ) -> bool:
-
-        return any(
-            alert.severity == "warning"
-            for alert in self.alerts
-        )
-
-    def is_ok(
-        self,
-    ) -> bool:
-
+    def is_ok(self) -> bool:
         return not self.alerts
-
-
-# ==========================================================
-# GLOBALNA INSTANCJA
-# ==========================================================
 
 
 alert_manager = AlertManager()
