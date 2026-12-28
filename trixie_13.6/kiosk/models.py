@@ -282,6 +282,8 @@ class ProxmoxContainerInfo:
     vmid: int = 0
     name: str = ""
 
+    kind: str = "lxc"
+
     status: str = "unknown"
 
     cpu: float = 0.0
@@ -329,6 +331,12 @@ class ProxmoxInfo:
     node_uptime: int = 0
 
     containers: list[
+        ProxmoxContainerInfo
+    ] = field(
+        default_factory=list
+    )
+
+    vms: list[
         ProxmoxContainerInfo
     ] = field(
         default_factory=list

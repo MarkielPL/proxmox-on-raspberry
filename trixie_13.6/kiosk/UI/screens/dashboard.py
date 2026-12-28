@@ -332,18 +332,63 @@ class DashboardScreen(Vertical):
         if not proxmox.available:
             content = "Niedostępny"
         else:
-            content = (
-                f"Węzeł: {proxmox.node or '—'}\n"
-                f"Wersja: {proxmox.version or '—'}\n"
-                f"CPU: {proxmox.node_cpu:.1f}%\n"
-                f"RAM: {format_bytes(proxmox.node_memory)}\n"
-                f"RAM max: {format_bytes(proxmox.node_max_memory)}\n"
-                f"Uptime: {proxmox.node_uptime}s"
+            guests = list(proxmox.containers) + list(proxmox.vms)
+
+            running = sum(
+                1 for guest in guests
+                if guest.status == "running"
             )
+
+            lines = [
+                f"Węzeł: {proxmox.node or '—'}",
+                f"Wersja: {proxmox.version or '—'}",
+                f"CPU: {proxmox.node_cpu:.1f}%  "
+                f"Goście: {running}/{len(guests)} działa",
+            ]
+
+            lines.append("─" * 16)
+
+            for guest in guests:
+                dot, label = self._guest_health(
+                    guest.status
+                )
+                name = (
+                    f"CT {guest.vmid}"
+                    if guest.kind == "lxc"
+                    else f"VM {guest.vmid}"
+                )
+                if guest.name:
+                    name = f"{name} {guest.name}"
+                lines.append(
+                    f"{dot} {name}  {label}"
+                )
+
+            content = "\n".join(lines)
 
         self.query_one("#proxmox", Static).update(
             "PROXMOX\n" + content
         )
+
+    @staticmethod
+    def _guest_health(
+        status: str,
+    ) -> tuple[str, str]:
+        """
+        Zwraca (kropka, opis) dla statusu gościa.
+        """
+
+        status_lower = status.lower()
+
+        if status_lower == "running":
+            return "[green]●[/green]", "running"
+
+        if status_lower in ("stopped", "shutdown"):
+            return "[red]○[/red]", "stopped"
+
+        if status_lower in ("paused", "suspended"):
+            return "[yellow]◐[/yellow]", status_lower
+
+        return "[yellow]?[/yellow]", status_lower or "unknown"
 
     # ------------------------------------------------------
     # PI-HOLE

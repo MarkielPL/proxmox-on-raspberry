@@ -20,6 +20,7 @@ Nie korzysta z zewnętrznego API.
 
 from __future__ import annotations
 
+import json
 import shutil
 import socket
 import subprocess
@@ -113,173 +114,133 @@ class ProxmoxCollector:
         return ""
 
     # ======================================================
-    # CONTAINER STATUS
+    # GUESTS (LXC + QEMU)
     # ======================================================
 
-    def _get_container(
+    def _get_guests(
         self,
-        vmid: int,
-    ) -> ProxmoxContainerInfo:
+        node: str,
+    ) -> tuple[
+        list[ProxmoxContainerInfo],
+        list[ProxmoxContainerInfo],
+    ]:
+        """
+        Pobiera wszystkie goście węzła:
+        kontenery LXC oraz maszyny Qemu.
 
-        info = ProxmoxContainerInfo(
-            vmid=vmid,
-            name=f"CT{vmid}",
-        )
+        Zwraca (containers, vms).
+        """
 
-        if not self._available("pct"):
-            return info
+        containers: list[ProxmoxContainerInfo] = []
+        vms: list[ProxmoxContainerInfo] = []
 
-        status_output = self._run(
-            [
-                "pct",
-                "status",
-                str(vmid),
-            ]
-        )
+        for guest_type, bucket in (
+            ("lxc", containers),
+            ("qemu", vms),
+        ):
 
-        status_lower = (
-            status_output.lower()
-        )
-
-        if "running" in status_lower:
-
-            info.status = "running"
-
-        elif "stopped" in status_lower:
-
-            info.status = "stopped"
-
-        # --------------------------------------------------
-        # Container config
-        # --------------------------------------------------
-
-        config_output = self._run(
-            [
-                "pct",
-                "config",
-                str(vmid),
-            ]
-        )
-
-        for line in config_output.splitlines():
-
-            if line.startswith(
-                "hostname:"
-            ):
-
-                info.name = (
-                    line.split(
-                        ":",
-                        1,
-                    )[1].strip()
-                )
-
-                break
-
-        # --------------------------------------------------
-        # Runtime status
-        # --------------------------------------------------
-
-        if info.status == "running":
-
-            runtime = self._run(
+            output = self._run(
                 [
                     "pvesh",
                     "get",
-                    f"/nodes/"
-                    f"{config.PROXMOX_NODE or socket.gethostname()}/"
-                    f"lxc/{vmid}/status/current",
+                    f"/nodes/{node}/{guest_type}",
                     "--output-format",
                     "json",
-                ]
+                ],
+                timeout=5.0,
             )
 
-            if runtime:
+            if not output:
+                continue
+
+            try:
+
+                data = json.loads(output)
+
+            except ValueError:
+                continue
+
+            if not isinstance(data, list):
+                continue
+
+            for item in data:
 
                 try:
-                    import json
 
-                    data = json.loads(
-                        runtime
-                    )
-
-                    info.cpu = float(
-                        data.get(
-                            "cpu",
-                            0.0,
-                        )
-                    )
-
-                    info.memory = int(
-                        data.get(
-                            "mem",
-                            0,
-                        )
-                    )
-
-                    info.max_memory = int(
-                        data.get(
-                            "maxmem",
-                            0,
-                        )
-                    )
-
-                    info.swap = int(
-                        data.get(
-                            "swap",
-                            0,
-                        )
-                    )
-
-                    info.max_swap = int(
-                        data.get(
-                            "maxswap",
-                            0,
-                        )
-                    )
-
-                    info.uptime = int(
-                        data.get(
-                            "uptime",
-                            0,
-                        )
-                    )
-
-                    info.disk = int(
-                        data.get(
-                            "disk",
-                            0,
-                        )
-                    )
-
-                    info.max_disk = int(
-                        data.get(
-                            "maxdisk",
-                            0,
-                        )
-                    )
-
-                    info.network_in = int(
-                        data.get(
-                            "netin",
-                            0,
-                        )
-                    )
-
-                    info.network_out = int(
-                        data.get(
-                            "netout",
-                            0,
-                        )
+                    vmid = int(
+                        item.get("vmid", 0)
                     )
 
                 except (
                     ValueError,
                     TypeError,
                 ):
-                    pass
+                    vmid = 0
 
-        return info
+                status = str(
+                    item.get("status", "unknown")
+                )
+
+                info = ProxmoxContainerInfo(
+                    vmid=vmid,
+                    name=str(
+                        item.get("name", "")
+                    )
+                    or f"{guest_type.upper()}{vmid}",
+                    kind=guest_type,
+                    status=status,
+                    cpu=float(
+                        item.get("cpu", 0.0) or 0.0
+                    ),
+                    memory=int(
+                        item.get("mem", 0) or 0
+                    ),
+                    max_memory=int(
+                        item.get("maxmem", 0) or 0
+                    ),
+                    uptime=int(
+                        item.get("uptime", 0) or 0
+                    ),
+                    disk=int(
+                        item.get("disk", 0) or 0
+                    ),
+                    max_disk=int(
+                        item.get("maxdisk", 0) or 0
+                    ),
+                    network_in=int(
+                        item.get("netin", 0) or 0
+                    ),
+                    network_out=int(
+                        item.get("netout", 0) or 0
+                    ),
+                )
+
+                bucket.append(info)
+
+        containers.sort(
+            key=lambda item: item.vmid
+        )
+        vms.sort(
+            key=lambda item: item.vmid
+        )
+
+        return containers, vms
+
+    # ======================================================
+    # PI-HOLE CONTAINER
+    # ======================================================
+
+    def _find_pihole(
+        self,
+        containers: list[ProxmoxContainerInfo],
+    ) -> ProxmoxContainerInfo | None:
+
+        for container in containers:
+
+            if container.vmid == config.PIHOLE_CTID:
+                return container
+
+        return None
 
     # ======================================================
     # COLLECT
@@ -287,7 +248,7 @@ class ProxmoxCollector:
 
     def collect(self) -> ProxmoxInfo:
         """
-        Pobiera stan Proxmox oraz CT Pi-hole.
+        Pobiera stan Proxmox oraz wszystkich gości.
         """
 
         node = (
@@ -305,8 +266,8 @@ class ProxmoxCollector:
                 status="unavailable",
             )
 
-        pihole = self._get_container(
-            config.PIHOLE_CTID
+        containers, vms = self._get_guests(
+            node
         )
 
         return ProxmoxInfo(
@@ -314,7 +275,11 @@ class ProxmoxCollector:
             status="running",
             node=node,
             version=version,
-            pihole=pihole,
+            containers=containers,
+            vms=vms,
+            pihole=self._find_pihole(
+                containers
+            ),
         )
 
 
